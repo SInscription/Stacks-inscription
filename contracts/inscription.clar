@@ -1,7 +1,6 @@
-;; Inscription
 ;; By https://stacksinscription.com
 
-(impl-trait 'SP2PABAF9FTAJYNFZH93XENAJ8FVY99RRM50D2JG9.nft-trait.nft-trait)
+(impl-trait .nft-trait.nft-trait)
 
 (define-constant ERR_NO_AUTHORITY u1001)
 (define-constant ERR_INVALID_TYPE u1002)
@@ -322,90 +321,4 @@
 
 (define-private (convert_ascii (ch (string-ascii 1)) (result (buff 120)))
   (unwrap-panic (as-max-len? (concat result (unwrap-panic (map-get? map_convert ch))) u120))
-)
-
-;;; Migrate from https://explorer.hiro.so/txid/SP1BMZTS416A3VTMN0SYTRMEJSCHW75RRAKXWF4DZ.stacks-inscription?chain=mainnet
-(define-constant ERR_MIGRATE u3001)
-
-(define-data-var m_migrate_operator (optional principal) (some tx-sender))
-
-(define-public (migrate_stx10_ticks)
-  (begin
-    (asserts! (is-eq (some tx-sender) (var-get m_migrate_operator)) (err ERR_MIGRATE))
-    (migrate_stx10_tick u1)
-    (migrate_stx10_tick u2)
-    (migrate_stx10_tick u3)
-    (migrate_stx10_tick u4)
-    (migrate_stx10_tick u5)
-    (ok (var-set m_last_stx10_tick_index u5))
-  )
-)
-
-(define-private (migrate_stx10_tick (tick_index uint))
-  (let
-    (
-      (tick (unwrap-panic (contract-call? .stacks-inscription get_stx10_tick tick_index)))
-      (attribute (unwrap-panic (contract-call? .stacks-inscription get_stx10_attribute tick)))
-    )
-    (print {
-      type: "migrate-stx10-tick",
-      tick_index: tick_index,
-      tick: tick,
-      attribute: attribute,
-    })
-    (map-set map_stx10_tick tick_index tick)
-    (map-set map_stx10_attribute tick attribute)
-  )
-)
-
-(define-public (migrate_stx10_balance (address principal) (tick (string-ascii 16)))
-  (let
-    (
-      (balance (contract-call? .stacks-inscription get_stx10_balance tick address))
-    )
-    (asserts! (is-eq (some tx-sender) (var-get m_migrate_operator)) (err ERR_MIGRATE))
-    (if (> balance u0)
-      (ok (begin
-        (print {
-          type: "migrate-stx10-balance",
-          address: address,
-          tick: tick,
-          balance: balance,
-        })
-        (map-set map_stx10_balance { tick: tick, address: address } balance)
-        (map-set map_stx10_total_suppy tick (+ (default-to u0 (map-get? map_stx10_total_suppy tick)) balance))
-      ))
-      (ok false)
-    )
-  )
-)
-
-(define-public (migrate_nft (unused uint))
-  (let
-    (
-      (token_id (+ (var-get m_last_token_id) u1))
-      (receiver (unwrap-panic (unwrap-panic (contract-call? .stacks-inscription get-owner token_id))))
-    )
-    (asserts! (is-eq (some tx-sender) (var-get m_migrate_operator)) (err ERR_MIGRATE))
-    (try! (nft-mint? inscription token_id receiver))
-    (map-set map_inscriptions token_id (unwrap-panic (contract-call? .stacks-inscription get_inscription token_id)))
-    (print {
-      type: "migrate-nft",
-      id: token_id,
-      receiver: receiver,
-    })
-    (ok (var-set m_last_token_id token_id))
-  )
-)
-
-(define-public (bulk_migrate_nft (unused (list 50 uint)))
-  (ok (map migrate_nft unused))
-)
-
-(define-public (migrate_finish)
-  (ok (var-set m_migrate_operator none))
-)
-
-(define-read-only (get_migrate_operator)
-  (var-get m_migrate_operator)
 )

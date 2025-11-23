@@ -1,17 +1,18 @@
 ;; By https://stacksinscription.com
 
-(impl-trait 'SP2PABAF9FTAJYNFZH93XENAJ8FVY99RRM50D2JG9.nft-trait.nft-trait)
+(impl-trait .nft-trait.nft-trait)
 (use-trait inscription-token-trait .inscription-token-trait.inscription-token-trait)
-(use-trait commission-trait 'SP3D6PV2ACBPEKYJTCMH7HEN02KP87QSP8KTEH335.commission-trait.commission)
+(use-trait commission-trait .commission-trait.commission)
 
 (define-constant ERR_NO_AUTHORITY (err u101))
 (define-constant ERR_INVALID_DATA_TYPE (err u102))
 (define-constant ERR_INVALID_INSC_ID (err u103))
 (define-constant ERR_CHUNK_COUNT (err u104))
-(define-constant ERR_DATA (err u105))
-(define-constant ERR_PRINCIPAL (err u106))
-(define-constant ERR_LISTING (err u107))
-(define-constant ERR_WRONG_COMMISSION (err u108))
+(define-constant ERR_CHUNK_INDEX (err u105))
+(define-constant ERR_DATA (err u106))
+(define-constant ERR_PRINCIPAL (err u107))
+(define-constant ERR_LISTING (err u108))
+(define-constant ERR_WRONG_COMMISSION (err u109))
 (define-constant ERR_TOKEN_SYMBOL_INVALID (err u201))
 (define-constant ERR_TOKEN_SYMBOL_EXISTS (err u202))
 (define-constant ERR_TOKEN_NAME_INVALID (err u203))
@@ -27,6 +28,8 @@
 (define-constant ERR_APPROVE_INVALID_SIG_RECOVER (err u304))
 (define-constant ERR_APPROVE_NONCE (err u305))
 (define-constant ERR_APPROVE_SIGNATURE_USED (err u306))
+(define-constant ERR_APPROVE_CONTRACT (err u307))
+(define-constant ERR_APPROVE_CHAIN (err u308))
 
 (define-constant MIN_TOKEN_MINT_TIMES u20000)
 (define-constant MAX_TOKEN_MINT_TIMES u1000000000)
@@ -53,12 +56,12 @@
     dataType: (string-ascii 32),
     inlineData: (optional (string-utf8 128)),
     chunkIds: (optional (list 200 uint)),
-    userData: (optional (string-utf8 32))
+    totalChunkCount: uint,
+    userData: (optional (string-utf8 32)),
   }
 )
 (define-data-var mChunkCounter uint u0)
 (define-map mapChunk uint (buff 1022976))
-(define-map mapChunkCount uint uint)
 
 (define-map market uint {price: uint, commission: principal, royalty: uint})
 
@@ -101,6 +104,7 @@
       dataType: DATA_TYPE_INLINE,
       inlineData: (some data),
       chunkIds: none,
+      totalChunkCount: u0,
       userData: none,
     })
     (try! (nft-mint? inscription inscId contract-caller))
@@ -114,23 +118,27 @@
   )
 )
 
-(define-public (inscribeData (dataType (string-ascii 32)) (data (buff 1022976)) (userData (optional (string-utf8 32))) (chunkCount uint))
+(define-public (inscribeData (dataType (string-ascii 32)) (data (buff 1022976)) (chunkCount uint) (userData (optional (string-utf8 32))))
   (let
     (
       (inscId (+ (var-get mInscCounter) u1))
       (chunkId (+ (var-get mChunkCounter) u1))
     )
     (asserts! (not (or (is-eq (len dataType) u0) (is-eq dataType DATA_TYPE_INLINE) (is-eq dataType DATA_TYPE_TOKEN))) ERR_INVALID_DATA_TYPE)
-    (asserts! (> (len data) u0) ERR_DATA)
     (asserts! (and (> chunkCount u0) (<= chunkCount MAX_CHUNK_COUNT)) ERR_CHUNK_COUNT)
+    ;; todo
+    ;; (if (is-eq chunkCount u1)
+    ;;   (asserts! (> (len data) u0) ERR_DATA)
+    ;;   (asserts! (is-eq (len data) u1022976) ERR_DATA)
+    ;; )
     (try! (stx-burn? (var-get mInscribeFee) contract-caller))
 
-    (map-set mapChunkCount inscId chunkCount)
     (map-set mapChunk chunkId data)
     (map-set mapInscription inscId {
-      dataType: DATA_TYPE_INLINE,
+      dataType: dataType,
       inlineData: none,
       chunkIds: (some (list chunkId)),
+      totalChunkCount: chunkCount,
       userData: userData,
     })
     (try! (nft-mint? inscription inscId contract-caller))
@@ -140,21 +148,27 @@
       type: "inscribeData",
       caller: contract-caller,
       inscId: inscId,
-      chunkCount: chunkCount
+      totalChunkCount: chunkCount
     })
     (ok inscId)
   )
 )
 
-(define-public (appendChunk (inscId uint) (data (buff 1022976)))
+(define-public (appendChunk (inscId uint) (chunkIndex uint) (data (buff 1022976)))
   (let
     (
       (inscInfo (unwrap! (map-get? mapInscription inscId) ERR_INVALID_INSC_ID))
       (chunkIds (unwrap! (get chunkIds inscInfo) ERR_CHUNK_COUNT))
+      (curChunkCount (len chunkIds))
       (chunkId (+ (var-get mChunkCounter) u1))
     )
     (asserts! (is-eq (nft-get-owner? inscription inscId) (some contract-caller)) ERR_NO_AUTHORITY)
-    (asserts! (< (len chunkIds) (default-to u0 (map-get? mapChunkCount inscId))) ERR_CHUNK_COUNT)
+    (asserts! (is-eq chunkIndex (+ curChunkCount u1)) ERR_CHUNK_INDEX)
+    (asserts! (< curChunkCount (get totalChunkCount inscInfo)) ERR_CHUNK_COUNT)
+    (if (< chunkIndex (get totalChunkCount inscInfo))
+      (asserts! (is-eq (len data) u1022976) ERR_DATA)
+      (asserts! (> (len data) u0) ERR_DATA)
+    )
     (map-set mapChunk chunkId data)
     (map-set mapInscription inscId (merge inscInfo {
       chunkIds: (some (unwrap! (as-max-len? (append chunkIds chunkId) u200) ERR_CHUNK_COUNT))
@@ -164,6 +178,7 @@
       type: "appendChunk",
       caller: contract-caller,
       inscId: inscId,
+      chunkIndex: chunkIndex
     })
     (ok true)
   )
@@ -216,10 +231,9 @@
     (asserts! (<= decimals MAX_TOKEN_DECIMALS) ERR_TOKEN_DECIMALS)
     (asserts! (and (>= mintTimes MIN_TOKEN_MINT_TIMES) (<= mintTimes MAX_TOKEN_MINT_TIMES)) ERR_TOKEN_MINT_TIMES)
     (asserts! (and (> amountPerMint u0) (<= amountPerMint MAX_TOKEN_AMOUNT_PER_MINT)) ERR_TOKEN_AMOUNT_PER_MINT)
-    (asserts! (contract-call? .inscription-token-verify verifyTokenContract tokenContract symbol name readableName decimals) ERR_TOKEN_VERIFY_CONTRACT)
+    (unwrap! (contract-call? .inscription-token-verify verifyTokenContract (contract-of tokenContract) symbol name readableName decimals) ERR_TOKEN_VERIFY_CONTRACT)
     ;;
     (try! (stx-burn? (var-get mDeploySymbolFee) contract-caller))
-    (try! (contract-call? tokenContract setManager))
     (var-set mSymbolCounter symbolIndex)
     (map-set mapIndex2Symbol symbolIndex symbol)
     (map-set mapSymbolInfo symbol {
@@ -230,11 +244,13 @@
       inscId: inscId,
       bFreezeURI: false,
     })
+    (try! (nft-mint? inscription inscId contract-caller))
     (var-set mInscCounter inscId)
     (map-set mapInscription inscId {
       dataType: DATA_TYPE_TOKEN,
       inlineData: none,
       chunkIds: none,
+      totalChunkCount: u0,
       userData: (some (symbolAscii2Buff symbol))
     })
     (print {
@@ -448,7 +464,7 @@
   )
 )
 
-;; Approve
+;; Signature
 (define-map mapNonces principal uint)
 (define-map mapUsedSignatures (buff 65) bool)
 
@@ -474,37 +490,134 @@
   )
 )
 
-(define-read-only (combine (a (optional (buff 100000))) (b (buff 100000)))
-  (unwrap-panic (as-max-len? (concat (unwrap-panic a) b) u100000))
+(define-constant ERR_INVALID_SIGNATURE (err u1001))
+(define-read-only (to-buff-principal (p principal))
+  (unwrap-panic (to-consensus-buff? p))
 )
-
-(define-read-only (serializeSignApproveData (holder principal) (spender principal) (inscId uint) (deadline uint) (nonce uint) (contract principal))
+(define-read-only (to-buff-uint (u uint))
+  (unwrap-panic (to-consensus-buff? u))
+)
+(define-read-only (to-buff-string (s (string-ascii 50)))
+  (unwrap-panic (to-consensus-buff? s))
+)
+(define-read-only (combine (a (buff 100000)) (b (buff 100000)))
+  (unwrap-panic (as-max-len? (concat b a) u100000))
+)
+(define-read-only (serialize-domain (name (string-ascii 50)) (version (string-ascii 20)) (chainId uint))
   (fold combine (list
-    (to-consensus-buff? holder)
-    (to-consensus-buff? spender)
-    (to-consensus-buff? inscId)
-    (to-consensus-buff? deadline)
-    (to-consensus-buff? nonce)
-    (to-consensus-buff? contract)
-    (to-consensus-buff? chain-id)
-  ) 0x)
+    (to-buff-uint chainId)
+    (to-buff-string name)
+    (to-buff-string version)
+  ) 0x00)
 )
 
-(define-public (approveWithSignature (holder principal) (spender principal) (tokenId uint) (deadline uint) (nonce uint) (signature (buff 65)) (memo (optional (buff 34))))
+(define-read-only (serialize-message
+    (contract principal)
+    (deadline uint)
+    (holder principal)
+    (nonce uint)
+    (spender principal)
+    (tokenId uint)
+  )
+  (fold combine (list
+    (to-buff-principal contract)
+    (to-buff-uint deadline)
+    (to-buff-principal holder)
+    (to-buff-uint nonce)
+    (to-buff-principal spender)
+    (to-buff-uint tokenId)
+  ) 0x00)
+)
+
+(define-read-only (hash-struct
+    (contract principal)
+    (deadline uint)
+    (holder principal)
+    (nonce uint)
+    (spender principal)
+    (tokenId uint)
+    (domain-name (string-ascii 50))
+    (domain-version (string-ascii 20))
+    (chainId uint)
+  )
+  (let (
+        (domain-bytes (serialize-domain domain-name domain-version chainId))
+        (msg-bytes (serialize-message contract deadline holder nonce spender tokenId))
+        (payload (concat domain-bytes msg-bytes))
+  )
+    (sha256 (sha256 payload))
+  )
+)
+
+;; ;; https://github.com/stacksgov/sips/blob/main/sips/sip-018/sip-018-signed-structured-data.md
+;; (define-constant structured-data-prefix 0x534950303138)
+;; (define-constant message-domain-hash (sha256 (unwrap-panic (to-consensus-buff?
+;; 	{
+;; 		name: "Stacks Inscription",
+;; 		version: "1.3.0",
+;; 		chain-id: chain-id
+;; 	}
+;; ))))
+;; (define-constant structured-data-header (concat structured-data-prefix message-domain-hash))
+
+;; (define-read-only (verify-signature (hash (buff 32)) (signature (buff 65)) (signer principal))
+;; 	(is-eq (principal-of? (unwrap! (secp256k1-recover? hash signature) false)) (ok signer))
+;; )
+
+;; (define-read-only (verify-signed-structured-data (structured-data-hash (buff 32)) (signature (buff 65)) (signer principal))
+;; 	(verify-signature (sha256 (concat structured-data-header structured-data-hash)) signature signer)
+;; )
+
+;; (define-read-only (combine (a {title: (optional (buff 100000)), value: (optional (buff 100000))}) (b (buff 100000)))
+;;   (unwrap-panic (as-max-len?
+;;     (concat
+;;       b
+;;       (sha256 (concat (unwrap-panic (get title a)) (unwrap-panic (get value a))))
+;;     )
+;;     u100000
+;;   ))
+;; )
+
+;; (define-read-only (serializeMessage (holder principal) (spender principal) (tokenId uint) (deadline uint) (nonce uint) (contract principal))
+;;   (sha256 (fold combine 
+;;     (list
+;;       {title: (to-consensus-buff? "contract"), value: (to-consensus-buff? contract)}
+;;       {title: (to-consensus-buff? "deadline"), value: (to-consensus-buff? deadline)}
+;;       {title: (to-consensus-buff? "holder"), value: (to-consensus-buff? holder)}
+;;       {title: (to-consensus-buff? "nonce"), value: (to-consensus-buff? nonce)}
+;;       {title: (to-consensus-buff? "spender"), value: (to-consensus-buff? spender)}
+;;       {title: (to-consensus-buff? "tokenId"), value: (to-consensus-buff? tokenId)}
+;;     )
+;;     0x
+;;   ))
+;; )
+
+(define-public (approveWithSignature (holder principal) (spender principal) (tokenId uint) (deadline uint) (nonce uint) (contract principal) (signature (buff 65)))
   (let
     (
       (curHolder (unwrap! (nft-get-owner? inscription tokenId) ERR_INVALID_INSC_ID))
-      (messageHash (sha512/256 (serializeSignApproveData holder spender tokenId deadline nonce (unwrap! (as-contract? () tx-sender) ERR_PRINCIPAL))))
-      (pubkey (unwrap! (secp256k1-recover? messageHash signature) ERR_APPROVE_INVALID_SIG))
-      (recoveredAddress (unwrap! (principal-of? pubkey) ERR_APPROVE_INVALID_SIG_RECOVER))
+      ;; (selfContract (unwrap-panic (as-contract? () tx-sender)))
+      (h (hash-struct
+            contract
+            deadline
+            holder
+            nonce
+            spender
+            tokenId
+            "Stacks Inscription"
+            "1.3.0"
+            u2147483648 ;; testnet chain-id
+         ))
     )
-    (asserts! (is-eq holder curHolder) ERR_NO_AUTHORITY)
-    (asserts! (is-eq nonce (default-to u0 (map-get? mapNonces holder))) ERR_APPROVE_NONCE)
-    (asserts! (<= deadline burn-block-height) ERR_APPROVE_EXPIRED)
-    (asserts! (is-eq recoveredAddress holder) ERR_APPROVE_ADDRESS_INSAME)
-    (asserts! (not (isSignatureUsed signature)) ERR_APPROVE_SIGNATURE_USED)
-    (map-set mapUsedSignatures signature true)
-    (map-set mapTokenApprovals tokenId spender)
+    ;; (asserts! (is-eq holder curHolder) ERR_NO_AUTHORITY)
+    ;; (asserts! (is-eq contract selfContract) ERR_APPROVE_CONTRACT)
+    
+    (asserts! (is-eq (principal-of? (unwrap! (secp256k1-recover? h signature) ERR_APPROVE_INVALID_SIG_RECOVER)) (ok holder)) ERR_APPROVE_INVALID_SIG)
+    ;; (asserts! (is-eq nonce (default-to u0 (map-get? mapNonces holder))) ERR_APPROVE_NONCE)
+    ;; (asserts! (<= burn-block-height deadline) ERR_APPROVE_EXPIRED)
+    ;; (asserts! (not (isSignatureUsed signature)) ERR_APPROVE_SIGNATURE_USED)
+    ;; (map-set mapUsedSignatures signature true)
+    ;; (map-set mapTokenApprovals tokenId spender)
     (print {
       type: "approveWithSignature",
       tokenId: tokenId,
@@ -514,47 +627,48 @@
   )
 )
 
-(define-read-only (serializeSignApproveAllData (holder principal) (spender principal) (bApproveAll bool) (deadline uint) (nonce uint) (contract principal))
-  (fold combine (list
-    (to-consensus-buff? holder)
-    (to-consensus-buff? spender)
-    (to-consensus-buff? bApproveAll)
-    (to-consensus-buff? deadline)
-    (to-consensus-buff? nonce)
-    (to-consensus-buff? contract)
-    (to-consensus-buff? chain-id)
-  ) 0x)
-)
 
-(define-public (approveAllWithSignature (holder principal) (spender principal) (bApproveAll bool) (deadline uint) (nonce uint) (signature (buff 65)) (memo (optional (buff 34))))
-  (let
-    (
-      (messageHash (sha512/256 (serializeSignApproveAllData holder spender bApproveAll deadline nonce (unwrap! (as-contract? () tx-sender) ERR_PRINCIPAL))))
-      (pubkey (unwrap! (secp256k1-recover? messageHash signature) ERR_APPROVE_INVALID_SIG))
-      (recoveredAddress (unwrap! (principal-of? pubkey) ERR_APPROVE_INVALID_SIG_RECOVER))
-    )
-    (asserts! (is-eq nonce (default-to u0 (map-get? mapNonces holder))) ERR_APPROVE_NONCE)
-    (asserts! (<= deadline burn-block-height) ERR_APPROVE_EXPIRED)
-    (asserts! (is-eq recoveredAddress holder) ERR_APPROVE_ADDRESS_INSAME)
-    (asserts! (not (isSignatureUsed signature)) ERR_APPROVE_SIGNATURE_USED)
-    (map-set mapUsedSignatures signature true)
-    (map-set mapOperatorApprovals {holder: holder, operator: spender} bApproveAll)
-    (print {
-      type: "approveAllWithSignature",
-      holder: holder,
-      spender: spender,
-      bApproveAll: bApproveAll,
-    })
-    (ok true)
-  )
-)
+;; (define-read-only (serializeSignApproveAllData (holder principal) (spender principal) (bApproveAll bool) (deadline uint) (nonce uint) (contract principal))
+;;   (fold combine (list
+;;     (to-consensus-buff? holder)
+;;     (to-consensus-buff? spender)
+;;     (to-consensus-buff? bApproveAll)
+;;     (to-consensus-buff? deadline)
+;;     (to-consensus-buff? nonce)
+;;     (to-consensus-buff? contract)
+;;     (to-consensus-buff? chain-id)
+;;   ) 0x)
+;; )
+
+;; (define-public (approveAllWithSignature (holder principal) (spender principal) (bApproveAll bool) (deadline uint) (nonce uint) (signature (buff 65)) (memo (optional (buff 34))))
+;;   (let
+;;     (
+;;       (messageHash (sha512/256 (serializeSignApproveAllData holder spender bApproveAll deadline nonce (unwrap! (as-contract? () tx-sender) ERR_PRINCIPAL))))
+;;       (pubkey (unwrap! (secp256k1-recover? messageHash signature) ERR_APPROVE_INVALID_SIG))
+;;       (recoveredAddress (unwrap! (principal-of? pubkey) ERR_APPROVE_INVALID_SIG_RECOVER))
+;;     )
+;;     (asserts! (is-eq nonce (default-to u0 (map-get? mapNonces holder))) ERR_APPROVE_NONCE)
+;;     (asserts! (<= burn-block-height deadline) ERR_APPROVE_EXPIRED)
+;;     (asserts! (is-eq recoveredAddress holder) ERR_APPROVE_ADDRESS_INSAME)
+;;     (asserts! (not (isSignatureUsed signature)) ERR_APPROVE_SIGNATURE_USED)
+;;     (map-set mapUsedSignatures signature true)
+;;     (map-set mapOperatorApprovals {holder: holder, operator: spender} bApproveAll)
+;;     (print {
+;;       type: "approveAllWithSignature",
+;;       holder: holder,
+;;       spender: spender,
+;;       bApproveAll: bApproveAll,
+;;     })
+;;     (ok true)
+;;   )
+;; )
 
 (define-public (changeFee (inscribeFee uint) (deploySymbolFee uint) (mintSymbolFee uint))
   (begin
     (asserts! (is-eq (var-get mFeeManager) (some contract-caller)) ERR_NO_AUTHORITY)
-    (and (<= inscribeFee MAX_INSCRIBE_BURN_FEE) (var-set mInscribeFee inscribeFee))
-    (and (<= deploySymbolFee MAX_DEPLOY_SYMBOl_BURN_FEE) (var-set mDeploySymbolFee deploySymbolFee))
-    (and (<= mintSymbolFee MAX_MINT_SYMBOL_FEE) (var-set mMintSymbolFee mintSymbolFee))
+    (and (> inscribeFee u0) (<= inscribeFee MAX_INSCRIBE_BURN_FEE) (var-set mInscribeFee inscribeFee))
+    (and (> deploySymbolFee u0) (<= deploySymbolFee MAX_DEPLOY_SYMBOl_BURN_FEE) (var-set mDeploySymbolFee deploySymbolFee))
+    (and (> mintSymbolFee u0) (<= mintSymbolFee MAX_MINT_SYMBOL_FEE) (var-set mMintSymbolFee mintSymbolFee))
     (ok true)
   )
 )
