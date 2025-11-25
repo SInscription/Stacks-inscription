@@ -3,19 +3,18 @@
 
 (define-fungible-token nakamoto)
 (define-constant SYMBOL "NAKAMOTO")
-(define-constant READABLE_NAME "Nakamoto coin")
+(define-constant READABLE_NAME "naka")
 (define-constant DECIMAL u8)
-(define-constant MANAGER_CONTRACT 'ST1PQHQKV0RJXZFY1DGX8MNSNYVE3VGZJSRTPGZGM.inscription-v3)  ;;todo: change, also change inscription-token-verify.clar
 (define-constant UINT_MAX u340282366920938463463374607431768211455)
 
-(define-constant ERR_NO_AUTHORITY (err u101))
-(define-constant ERR_INVALID_AMOUNT (err u102))
-(define-constant ERR_SIGNATURE_USED (err u103))
-(define-constant ERR_NONCE (err u104))
-(define-constant ERR_INVALID_SIGNATURE (err u105))
-(define-constant ERR_INVALID_PUBKEY (err u106))
-(define-constant ERR_PRINCIPAL (err u107))
-(define-constant ERR_EXPIRED (err u108))
+(define-constant ERR_NO_AUTHORITY (err u801))
+(define-constant ERR_APPROVE_EXPIRED (err u901))
+(define-constant ERR_APPROVE_ADDRESS_INSAME (err u902))
+(define-constant ERR_APPROVE_RECOVER (err u903))
+(define-constant ERR_APPROVE_PRINCIPAL (err u904))
+(define-constant ERR_APPROVE_NONCE (err u905))
+(define-constant ERR_APPROVE_SIGNATURE_USED (err u906))
+(define-constant ERR_APPROVE_CONTRACT (err u907))
 
 (define-data-var mManager (optional principal) none)
 (define-data-var mTokenUri (optional (string-utf8 256)) none)
@@ -57,6 +56,18 @@
   )
 )
 
+(define-read-only (getManager)
+  (var-get mManager)
+)
+
+(define-public (initManager)
+  (begin
+    (asserts! (is-none (var-get mManager)) ERR_NO_AUTHORITY)
+    (var-set mManager (some contract-caller))
+    (ok true)
+  )
+)
+
 (define-public (approve (spender principal) (value uint))
   (begin
     (map-set mapAllowances {holder: contract-caller, spender: spender} value)
@@ -90,7 +101,7 @@
   (map-get? mapAllowances {holder: holder, spender: spender})
 )
 
-;; Permit
+;; Signature
 (define-map mapNonces principal uint)
 (define-map mapUsedSignatures (buff 65) bool)
 
@@ -116,41 +127,32 @@
   )
 )
 
-(define-read-only (combine (a (optional (buff 100000))) (b (buff 100000)))
-  (unwrap-panic (as-max-len? (concat b (unwrap-panic a)) u100000))
-)
+(define-constant DOMAIN_NAME "Stacks Inscription")
+(define-constant DOMAIN_VERSION "1.3.0")
+(define-constant SIP018_PREFIX 0x534950303138)
 
-(define-read-only (serializeSignData (holder principal) (spender principal) (amount uint) (deadline uint) (nonce uint) (contract principal))
-  (fold combine (list
-    (to-consensus-buff? holder)
-    (to-consensus-buff? spender)
-    (to-consensus-buff? amount)
-    (to-consensus-buff? deadline)
-    (to-consensus-buff? nonce)
-    (to-consensus-buff? contract)
-    (to-consensus-buff? chain-id)
-  ) 0x)
-)
-
-(define-public (approveWithSignature (holder principal) (spender principal) (amount uint) (deadline uint) (nonce uint) (signature (buff 65)))
+(define-public (approveWithSignature (holder principal) (spender principal) (value uint) (deadline uint) (nonce uint) (contract principal) (signature (buff 65)))
   (let
     (
-      (messageHash (sha512/256 (serializeSignData holder spender amount deadline nonce (unwrap! (as-contract? () tx-sender) ERR_PRINCIPAL))))
-      (pubkey (unwrap! (secp256k1-recover? messageHash signature) ERR_INVALID_SIGNATURE))
-      (recoveredAddress (unwrap! (principal-of? pubkey) ERR_INVALID_PUBKEY))
+      (domainTuple {name: DOMAIN_NAME, version: DOMAIN_VERSION, chain-id: chain-id})
+      (messageTuple {holder: holder, spender: spender, value: value, deadline: deadline, nonce: nonce, contract: contract})
+      (domainHash (sha256 (unwrap-panic (to-consensus-buff? domainTuple))))
+      (messageHash (sha256 (unwrap-panic (to-consensus-buff? messageTuple))))
+      (structuredDataHash (sha256 (concat SIP018_PREFIX (concat domainHash messageHash))))
+      (recoveredPrincipal (unwrap! (principal-of? (unwrap! (secp256k1-recover? structuredDataHash signature) ERR_APPROVE_RECOVER)) ERR_APPROVE_PRINCIPAL))
     )
-    (asserts! (> amount u0) ERR_INVALID_AMOUNT)
-    (asserts! (is-eq nonce (default-to u0 (map-get? mapNonces holder))) ERR_NONCE)
-    (asserts! (<= burn-block-height deadline) ERR_EXPIRED)
-    (asserts! (is-eq recoveredAddress holder) ERR_NO_AUTHORITY)
-    (asserts! (not (isSignatureUsed signature)) ERR_SIGNATURE_USED)
+    (asserts! (<= burn-block-height deadline) ERR_APPROVE_EXPIRED)
+    (asserts! (is-eq nonce (default-to u0 (map-get? mapNonces holder))) ERR_APPROVE_NONCE)
+    (asserts! (is-eq contract (unwrap! (as-contract? () tx-sender) ERR_APPROVE_CONTRACT)) ERR_APPROVE_CONTRACT)
+    (asserts! (is-eq recoveredPrincipal holder) ERR_APPROVE_ADDRESS_INSAME)
+    (asserts! (not (isSignatureUsed signature)) ERR_APPROVE_SIGNATURE_USED)
     (map-set mapUsedSignatures signature true)
-    (map-set mapAllowances {holder: holder, spender: spender} amount)
+    (map-set mapAllowances {holder: holder, spender: spender} value)
     (print {
       type: "approveWithSignature",
       holder: holder,
       spender: spender,
-      amount: amount
+      value: value,
     })
     (ok true)
   )
@@ -158,7 +160,7 @@
 
 (define-public (mint (recipient principal) (amount uint))
   (begin
-    (asserts! (is-eq contract-caller MANAGER_CONTRACT) ERR_NO_AUTHORITY)
+    (asserts! (is-eq (some contract-caller) (var-get mManager)) ERR_NO_AUTHORITY)
     (try! (ft-mint? nakamoto amount recipient))
     (ok true)
   )
@@ -166,7 +168,7 @@
 
 (define-public (setTokenUri (uri (optional (string-utf8 256))))
   (begin
-    (asserts! (is-eq contract-caller MANAGER_CONTRACT) ERR_NO_AUTHORITY)
+    (asserts! (is-eq (some contract-caller) (var-get mManager)) ERR_NO_AUTHORITY)
     (var-set mTokenUri uri)
     (ok true)
   )

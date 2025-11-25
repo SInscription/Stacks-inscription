@@ -8,6 +8,7 @@
     (get-balance (principal) (response uint uint))
     (get-total-supply () (response uint uint))
     (get-token-uri () (response (optional (string-utf8 256)) uint))
+    (initManager () (response bool uint))
     (setTokenUri ((optional (string-utf8 256))) (response bool uint))
     (mint (principal uint) (response bool uint))
   )
