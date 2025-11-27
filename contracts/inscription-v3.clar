@@ -31,7 +31,7 @@
 (define-constant ERR_APPROVE_CONTRACT (err u307))
 
 (define-constant MIN_TOKEN_MINT_TIMES u20000)
-(define-constant MAX_TOKEN_MINT_TIMES u1000000000)
+(define-constant MAX_TOKEN_MINT_TIMES u100000000)
 (define-constant MAX_TOKEN_AMOUNT_PER_MINT u1000000000)
 (define-constant MAX_TOKEN_DECIMALS u16)
 (define-constant MAX_CHUNK_COUNT u200)
