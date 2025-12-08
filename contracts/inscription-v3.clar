@@ -53,7 +53,7 @@
   uint
   {
     dataType: (string-ascii 32),
-    inlineData: (optional (string-utf8 128)),
+    inlineData: (optional (buff 128)),
     chunkIds: (optional (list 200 uint)),
     totalChunkCount: uint,
     userData: (optional (string-utf8 32)),
@@ -61,6 +61,7 @@
 )
 (define-data-var mChunkCounter uint u0)
 (define-map mapChunk uint (buff 1022976))
+(define-map mapFirstOccur (buff 128) uint)
 
 (define-map market uint {price: uint, commission: principal, royalty: uint})
 
@@ -89,11 +90,15 @@
   (map-get? mapInscription id)
 )
 
+(define-read-only (getInscriptions (ids (list 100 uint)))
+  (map getInscription ids)
+)
+
 (define-read-only (getChunkData (chunkId uint))
   (map-get? mapChunk chunkId)
 )
 
-(define-public (inscribeInline (data (string-utf8 128)))
+(define-public (inscribeInline (data (buff 128)))
   (let
     (
       (inscId (+ (var-get mInscCounter) u1))
@@ -108,6 +113,7 @@
     })
     (try! (nft-mint? inscription inscId contract-caller))
     (var-set mInscCounter inscId)
+    (map-insert mapFirstOccur data inscId)
     (print {
       type: "inscribeInline",
       caller: contract-caller,
@@ -180,6 +186,14 @@
     })
     (ok true)
   )
+)
+
+(define-read-only (findFirstOccur (data (buff 128)))
+  (map-get? mapFirstOccur data)
+)
+
+(define-read-only (findFirstOccurs (datas (list 100 (buff 128))))
+  (map findFirstOccur datas)
 )
 
 ;;; Symbol
@@ -577,4 +591,131 @@
     mChunkCounter: (var-get mChunkCounter),
     mSymbolCounter: (var-get mSymbolCounter)
   }
+)
+
+;; migrate
+(define-constant MIGRATE_OPERATOR tx-sender)
+(define-data-var mMigrateMode bool true)
+(define-data-var mMigrateTickIndex uint u0)
+
+(define-private (fillInlineData (inscId uint) (payload (buff 1022976)))
+  (map-set mapInscription inscId {
+    dataType: DATA_TYPE_INLINE,
+    inlineData: (some (unwrap-panic (as-max-len? payload u128))),
+    chunkIds: none,
+    totalChunkCount: u0,
+    userData: none
+  })
+)
+
+(define-private (fillTokenData (inscId uint))
+  (let
+    (
+      (tickIndex (+ (var-get mMigrateTickIndex) u1))
+      (tick (unwrap-panic (contract-call? .inscription get_stx10_tick tickIndex)))
+      (attr (unwrap-panic (contract-call? .inscription get_stx10_attribute tick)))
+      (totalSupply (default-to u0 (contract-call? .inscription get_stx10_total_supply tick)))
+    )
+    (var-set mMigrateTickIndex tickIndex)
+    (map-set mapInscription inscId {
+      dataType: DATA_TYPE_TOKEN,
+      inlineData: none,
+      chunkIds: none,
+      totalChunkCount: u0,
+      userData: (some (symbolAscii2Buff tick))
+    })
+    (var-set mSymbolCounter tickIndex)
+    (map-set mapIndex2Symbol tickIndex tick)
+    (map-set mapSymbolMintedTimes tick (/ totalSupply (get lim attr)))
+    (map-set mapSymbolInfo tick {
+      contract: tx-sender,
+      maxMintTimes: (/ (get max attr) (get lim attr)),
+      amountPerMint: (get lim attr),
+      decimals: u6,
+      inscId: inscId,
+      bFreezeURI: false,
+    })
+  )
+)
+
+(define-private (fillChunkData (inscId uint) (dataType (string-ascii 32)) (payload (buff 1022976)))
+  (let
+    (
+      (chunkIndex (+ (var-get mChunkCounter) u1))
+      (bAudio (is-eq dataType "audio/mpeg"))
+    )
+    (map-set mapInscription inscId {
+      dataType: dataType,
+      inlineData: none,
+      chunkIds: (some (list chunkIndex)),
+      totalChunkCount: u1,
+      userData: none
+    })
+    (var-set mChunkCounter chunkIndex)
+    (if bAudio
+      (map-set mapChunk chunkIndex (unwrap-panic (slice? payload u0 (- (len payload) u128))))
+      (map-set mapChunk chunkIndex payload)
+    )
+  )
+)
+
+(define-private (migrateInscription (inscId uint))
+  (let
+    (
+      (info (unwrap! (contract-call? .inscription get_inscription inscId) (err u1003)))
+      (nftHolder (unwrap-panic (unwrap-panic (contract-call? .inscription get-owner inscId))))
+    )
+    (if (is-eq (get type info) "text")
+      (if (<= (len (get payload info)) u128)
+        (fillInlineData inscId (get payload info))
+        (fillChunkData inscId (get type info) (get payload info))
+      )
+      (if (is-eq (get type info) "deploy-stx10")
+        (fillTokenData inscId)
+        (fillChunkData inscId (get type info) (get payload info))
+      )
+    )
+    (try! (nft-mint? inscription inscId nftHolder))
+    (var-set mInscCounter inscId)
+    (print {
+      type: "migrateInscription",
+      inscId: inscId
+    })
+    (ok true)
+  )
+)
+
+(define-public (migrateInscriptions (ids (list 100 uint)))
+  (begin
+    (asserts! (var-get mMigrateMode) (err u1001))
+    (asserts! (is-eq contract-caller MIGRATE_OPERATOR) (err u1002))
+    (map migrateInscription ids)
+    (ok true)
+  )
+)
+
+(define-public (migrateFinish)
+  (begin
+    (asserts! (is-eq contract-caller MIGRATE_OPERATOR) (err u1003))
+    (ok (var-set mMigrateMode true))
+  )
+)
+
+(define-public (setTokenContract (tick (string-ascii 32)) (c <inscription-token-trait>))
+  (begin
+    (asserts! (var-get mMigrateMode) (err u1001))
+    (asserts! (is-eq contract-caller MIGRATE_OPERATOR) (err u1002))
+    (match (map-get? mapSymbolInfo tick) info
+      (map-set mapSymbolInfo tick (merge info {
+        contract: (contract-of c),
+        decimals: (unwrap-panic (contract-call? c get-decimals))
+      }))
+      false
+    )
+    (ok true)
+  )
+)
+
+(define-read-only (isAllowedToMigrate (sender principal))
+  (and (is-eq sender MIGRATE_OPERATOR) (var-get mMigrateMode))
 )

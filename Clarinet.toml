@@ -4,19 +4,32 @@ description = ''
 authors = []
 telemetry = false
 cache_dir = './.cache'
-requirements = []
+
+[[project.requirements]]
+contract_id = 'SP3R4MHK99JAAM0N3T0CBZRZVSVQFG1N75DQ08JSD.nakamoto'
+
 [contracts.commission-trait]
 path = 'contracts/commission-trait.clar'
 clarity_version = 4
 epoch = 'latest'
 
-[contracts.helper]
-path = 'contracts/helper.clar'
+[contracts.inscription]
+path = 'contracts/inscription.clar'
 clarity_version = 4
 epoch = 'latest'
 
-[contracts.inscription]
-path = 'contracts/inscription.clar'
+[contracts.inscription-bid]
+path = 'contracts/inscription-bid.clar'
+clarity_version = 4
+epoch = 'latest'
+
+[contracts.inscription-commission]
+path = 'contracts/inscription-commission.clar'
+clarity_version = 4
+epoch = 'latest'
+
+[contracts.inscription-profit]
+path = 'contracts/inscription-profit.clar'
 clarity_version = 4
 epoch = 'latest'
 

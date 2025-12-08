@@ -173,3 +173,28 @@
     (ok true)
   )
 )
+
+;; Migrate
+(define-private (migrateMintStx10 (address principal))
+  (ft-mint? nakamoto (* (contract-call? .inscription get_stx10_balance "nakamoto" address) (pow u10 DECIMAL)) address)
+)
+
+(define-private (multiMigrateMintStx10 (addressList (list 1000 principal)))
+  (begin
+    (asserts! (contract-call? .inscription-v3 isAllowedToMigrate tx-sender) (err u1001))
+    (map migrateMintStx10 addressList)
+    (ok true)
+  )
+)
+
+(define-private (migrateMintSip10 (address principal))
+  (ft-mint? nakamoto (unwrap-panic (contract-call? 'SP3R4MHK99JAAM0N3T0CBZRZVSVQFG1N75DQ08JSD.nakamoto get-balance address)) address)  
+)
+
+(define-public (multiMigrateMintSip10 (addressList (list 1000 principal)))
+  (begin
+    (asserts! (contract-call? .inscription-v3 isAllowedToMigrate tx-sender) (err u1001))
+    (map migrateMintSip10 addressList)
+    (ok true)
+  )
+)
