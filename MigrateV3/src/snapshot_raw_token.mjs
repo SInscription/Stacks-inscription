@@ -1,10 +1,11 @@
-// TODO: There are contract addresses in the snapshot result!
+const contractAddress = 'SP1BMZTS416A3VTMN0SYTRMEJSCHW75RRAKXWF4DZ.inscription'
+
 import util from 'util'
 import fs from 'fs'
 import path from 'path'
 import { cvToHex, hexToCV, cvToValue } from '@stacks/transactions'
 
-const hiroAPIUrl = 'https://api.mainnet.hiro.so/extended/v1/contract/SP1BMZTS416A3VTMN0SYTRMEJSCHW75RRAKXWF4DZ.inscription/events'
+const hiroAPIUrl = `https://api.mainnet.hiro.so/extended/v1/contract/${contractAddress}/events`
 const kMaxRetryTimes = 60
 const kWaitToRetrySeconds = 10000
 const kPageSize = 50
@@ -12,9 +13,9 @@ const kPageSize = 50
 let tick2AddressDict = {}
 
 async function mergeTickAddresses(tick, tick2AddressDict) {
-  const filePath = path.join('./snapshot', `${tick}.txt`)
+  const filePath = path.join('./snapshot_raw', `${tick}.txt`)
   if (!fs.existsSync(filePath)) {
-    fs.mkdirSync('./snapshot', { recursive: true })
+    fs.mkdirSync('./snapshot_raw', { recursive: true })
     fs.writeFileSync(filePath, '')
   }
   let existing = fs.readFileSync(filePath, 'utf8')
@@ -24,7 +25,9 @@ async function mergeTickAddresses(tick, tick2AddressDict) {
   const set = new Set(existing)
   const dict = tick2AddressDict[tick] || {}
   for (const addr of Object.keys(dict)) {
-    set.add(addr)
+    if (!(addr.includes('.'))) {
+      set.add(addr)
+    }
   }
   fs.writeFileSync(filePath, [...set].join('\n'), 'utf8')
   console.log(`✓ ${tick}.txt Updated`)
@@ -61,7 +64,7 @@ function statTx(cLog, flag) { // 1 mint, 2 transfer
   // console.log(util.inspect(rsp, { depth: null, colors: true }))
 }
 
-async function traverseRawTokenEvents(endBlock) {
+async function traverseTokenEvents(endBlock) {
   for (let page = 0; ; ++page) {
     console.log('page', page)
     let retryTimes = 0
@@ -85,14 +88,14 @@ async function traverseRawTokenEvents(endBlock) {
             break
           }
         } else {
-          await retryWithLog(`traverseRawTokenEvents error: status:${res.status}`, ++retryTimes, kMaxRetryTimes, kWaitToRetrySeconds)
+          await retryWithLog(`traverseTokenEvents error: status:${res.status}`, ++retryTimes, kMaxRetryTimes, kWaitToRetrySeconds)
         }
       } catch (err) {
         console.log('err2', err)
-        await retryWithLog(`traverseRawTokenEvents error: error:${JSON.stringify(err)}`, ++retryTimes, kMaxRetryTimes, kWaitToRetrySeconds)
+        await retryWithLog(`traverseTokenEvents error: error:${JSON.stringify(err)}`, ++retryTimes, kMaxRetryTimes, kWaitToRetrySeconds)
       }
     }
   }
 }
 
-traverseRawTokenEvents()
+traverseTokenEvents()
